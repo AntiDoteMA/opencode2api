@@ -45,14 +45,14 @@ The configuration directory must be writable for password migration, configurati
 
 ## Docker and Compose
 
-The published image is `ghcr.io/jasonxu114514/opencode2api`. Prepare `config.json` as above before starting. For published container ports, keep the internal API/WebUI listeners on `0.0.0.0:8080` and `0.0.0.0:8081`; restrict access using host-side port bindings and HTTPS where needed.
+The published image is `ghcr.io/jasonxu114514/opencode2api`. Compose seeds `opencode2api-state` from the example configuration bundled in the image **only on first startup**. For published container ports, keep the internal API/WebUI listeners on `0.0.0.0:8080` and `0.0.0.0:8081`; restrict access using host-side port bindings and HTTPS where needed.
 
 ```bash
 docker compose up -d
 docker compose logs -f
 ```
 
-Compose seeds `opencode2api-state` from the host configuration **only on first startup**. Later, the active configuration lives in that volume; use the WebUI for changes. To import an edited host file again:
+After startup, the active configuration lives in that volume; use the WebUI for changes. To import an edited local `config.json`:
 
 ```bash
 docker compose cp config.json opencode2api:/var/lib/opencode2api/config.json
