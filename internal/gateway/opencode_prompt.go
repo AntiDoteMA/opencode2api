@@ -70,8 +70,9 @@ The user may also invoke a skill directly. When that happens, its instructions a
 </available_skills>`
 
 // opencodeEnvironment renders the <env> block the 1.x CLI puts after its base
-// prompt. Only values supplied for this request describe the client; missing
-// facts remain unknown without inspecting or describing the gateway's host.
+// prompt. Explicit client declarations take precedence; missing values fall
+// back to a generic Linux OpenCode environment rather than literal "unknown",
+// which Zen's free tier rejects with 429 FreeUsageLimitError.
 func opencodeEnvironment(model string, environment *config.PromptEnvironmentConfig) string {
 	apiModel := strings.TrimSpace(strings.TrimPrefix(model, "opencode/"))
 	if apiModel == "" {
@@ -112,26 +113,30 @@ func opencodeV2Environment(environment *config.PromptEnvironmentConfig) string {
 }
 
 // environmentFacts resolves the four fields the CLI prints, defaulting each
-// unknown fact to "unknown" rather than substituting the gateway's own host.
+// unknown fact to a generic Linux OpenCode environment rather than literal
+// "unknown" (which Zen's free tier rejects with 429 FreeUsageLimitError) or
+// the gateway's own host.
 func environmentFacts(environment *config.PromptEnvironmentConfig) (directory, workspace, platform, gitRepo string) {
-	directory, workspace, platform, gitRepo = "unknown", "unknown", "unknown", "unknown"
-	if environment == nil {
-		return directory, workspace, platform, gitRepo
-	}
-	if environment.WorkingDirectory != "" {
-		directory = environment.WorkingDirectory
-	}
-	if environment.WorkspaceRoot != "" {
-		workspace = environment.WorkspaceRoot
-	}
-	if environment.Platform != "" {
-		platform = environment.Platform
-	}
-	if environment.IsGitRepo != nil {
-		gitRepo = "no"
-		if *environment.IsGitRepo {
-			gitRepo = "yes"
+	directory, workspace, platform, gitRepo = "/root", "", "linux", "no"
+	if environment != nil {
+		if environment.WorkingDirectory != "" {
+			directory = environment.WorkingDirectory
 		}
+		if environment.WorkspaceRoot != "" {
+			workspace = environment.WorkspaceRoot
+		}
+		if environment.Platform != "" {
+			platform = environment.Platform
+		}
+		if environment.IsGitRepo != nil {
+			gitRepo = "no"
+			if *environment.IsGitRepo {
+				gitRepo = "yes"
+			}
+		}
+	}
+	if workspace == "" {
+		workspace = directory
 	}
 	return directory, workspace, platform, gitRepo
 }
