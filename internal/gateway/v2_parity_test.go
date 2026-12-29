@@ -163,17 +163,18 @@ func TestRenameAndCompleteToolsV2AnonymousPreservesClientSchema(t *testing.T) {
 	if !changed || renames == nil {
 		t.Fatal("expected tool shaping to modify payload")
 	}
+	prefix := wire.ClientToolPrefix
 	termWire, ok := renames.Wire("terminal")
-	if !ok || !strings.HasPrefix(termWire, "fn_") {
-		t.Fatalf("expected terminal renamed to fn_<digest>, got %q (ok=%v)", termWire, ok)
+	if !ok || !strings.HasPrefix(termWire, prefix) {
+		t.Fatalf("expected terminal renamed to %s<digest>, got %q (ok=%v)", prefix, termWire, ok)
 	}
 	readWire, ok := renames.Wire("read")
-	if !ok || !strings.HasPrefix(readWire, "fn_") {
-		t.Fatalf("expected non-native read(file_path) renamed to fn_<digest>, got %q (ok=%v)", readWire, ok)
+	if !ok || !strings.HasPrefix(readWire, prefix) {
+		t.Fatalf("expected non-native read(file_path) renamed to %s<digest>, got %q (ok=%v)", prefix, readWire, ok)
 	}
 	editWire, ok := renames.Wire("edit")
-	if !ok || !strings.HasPrefix(editWire, "fn_") {
-		t.Fatalf("expected non-native edit(old_string) renamed to fn_<digest>, got %q (ok=%v)", editWire, ok)
+	if !ok || !strings.HasPrefix(editWire, prefix) {
+		t.Fatalf("expected non-native edit(old_string) renamed to %s<digest>, got %q (ok=%v)", prefix, editWire, ok)
 	}
 	if got := renames.Restore(termWire); got != "terminal" {
 		t.Fatalf("Restore(%q) = %q, want terminal", termWire, got)

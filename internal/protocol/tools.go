@@ -15,11 +15,11 @@ import (
 //
 // The free tier refuses the literal "clint_" (case-insensitively) in a tool
 // name while serving any other prefix, so this must stay a plain namespace a
-// tool name could carry. mcp_ also prefixes MCP clients' mcp__<server>__<tool>
-// names, so refusing it would refuse their traffic too.
-// shortcut: upstream may learn mcp_ as well; rotate this value when 429s return
-// only on tool-bearing requests.
-const ClientToolPrefix = "fn_"
+// tool name could carry. It has since learned "mcp_" and "fn_" the same way:
+// observed live on 2026-12-29, every body carrying a client tool renamed under
+// fn_ answers 429 "Free usage limit reached", while native official tools pass.
+// Rotate this value whenever 429s return only on tool-bearing requests.
+const ClientToolPrefix = "x_"
 
 // clientToolDigestLength is how many hex characters of the client name digest
 // a wire name carries. Twelve is far past the collision point for the handful

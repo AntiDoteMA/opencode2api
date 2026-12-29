@@ -143,7 +143,7 @@ var v2CoreToolRequiredParam = map[string]string{
 // tool name uses OpenCode 2's native parameter name (e.g. `path` for read/edit,
 // `command` for shell). Tools with non-native schemas (e.g. `read` with
 // `file_path` or `edit` with `old_string`/`new_string`) are renamed under
-// `fn_<digest>` instead so the model calls the client's real schema verbatim.
+// `<ClientToolPrefix><digest>` instead so the model calls the client's real schema verbatim.
 func hasNativeV2ToolSchema(protocol wire.Protocol, entry map[string]any, name string) bool {
 	reqParam, isCore := v2CoreToolRequiredParam[name]
 	if !isCore {
