@@ -1,0 +1,29 @@
+name: opencode2api-local
+
+services:
+  opencode2api:
+    build:
+      context: .
+      args:
+        VERSION: ${OPENCODE2API_VERSION:-local}
+    image: opencode2api:${OPENCODE2API_VERSION:-local}
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      CONFIG_PATH: /var/lib/opencode2api/config.json
+      CONFIG_SEED_PATH: /run/opencode2api/config.local.json
+      LISTEN_ADDRESS: ${OPENCODE2API_LISTEN:-}
+      WEBUI_LISTEN_ADDRESS: ${OPENCODE2API_WEBUI_LISTEN:-}
+    ports:
+      - "127.0.0.1:${OPENCODE2API_PORT:-8080}:8080"
+      - "127.0.0.1:${OPENCODE2API_WEBUI_PORT:-8081}:8081"
+    volumes:
+      - opencode2api-state:/var/lib/opencode2api
+      - ./config.local.json:/run/opencode2api/config.local.json:ro
+    tmpfs:
+      - /tmp
+
+volumes:
+  opencode2api-state:

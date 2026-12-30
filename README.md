@@ -71,6 +71,17 @@ Back up the active configuration and state before replacing them. The entrypoint
 
 The last two become `LISTEN_ADDRESS` and `WEBUI_LISTEN_ADDRESS` in the container. Empty values defer to the active config. Changing host ports does not change internal listeners. If the internal API port changes, update both the port mapping and image health check, which uses 8080. A `proxyfile` must be mounted at its configured container path.
 
+### Local Docker Desktop
+
+For a local-only stack that starts without extra setup (keyless free tier, direct egress, API and WebUI bound to loopback), use the dedicated local compose file. It seeds the persistent volume from `config.local.json` on first startup:
+
+```bash
+docker compose -f compose.local.yaml up -d --build
+docker compose -f compose.local.yaml logs -f
+```
+
+This exposes the API at `http://127.0.0.1:8080/v1` and the WebUI at `http://127.0.0.1:8081`. The seeded local defaults are API key `local-opencode2api-key` and WebUI login `admin` / `local-admin-password`; change them in the WebUI before exposing the stack outside your machine. Stop it with `docker compose -f compose.local.yaml down` (add `-v` to delete the local config volume). Defaults are in `config.local.json`, and `OPENCODE2API_PORT` / `OPENCODE2API_WEBUI_PORT` override the host ports.
+
 Build and run a local image if needed:
 
 ```bash
