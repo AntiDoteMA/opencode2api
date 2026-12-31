@@ -80,7 +80,7 @@ docker compose -f compose.local.yaml up -d --build
 docker compose -f compose.local.yaml logs -f
 ```
 
-This exposes the API at `http://127.0.0.1:8080/v1` and the WebUI at `http://127.0.0.1:8081`. The seeded local defaults are API key `local-opencode2api-key` and WebUI login `admin` / `local-admin-password`; change them in the WebUI before exposing the stack outside your machine. Stop it with `docker compose -f compose.local.yaml down` (add `-v` to delete the local config volume). Defaults are in `config.local.json`, and `OPENCODE2API_PORT` / `OPENCODE2API_WEBUI_PORT` override the host ports.
+This exposes the API at `http://127.0.0.1:38080/v1` and the WebUI at `http://127.0.0.1:38081`. The seeded local defaults are API key `local-opencode2api-key` and WebUI login `admin` / `local-admin-password`; change them in the WebUI before exposing the stack outside your machine. Stop it with `docker compose -f compose.local.yaml down` (add `-v` to delete the local config volume). Defaults are in `config.local.json`, and `OPENCODE2API_PORT` / `OPENCODE2API_WEBUI_PORT` override the host ports.
 
 Build and run a local image if needed:
 
