@@ -32,9 +32,10 @@ const toolWireNameLimit = 64
 // ToolRenames records the client-to-wire tool names of one shaped request. The
 // zero value and a nil pointer are both empty and safe to use.
 type ToolRenames struct {
-	toWire   map[string]string
-	toClient map[string]string
-	official map[string]string
+	toWire             map[string]string
+	toClient           map[string]string
+	official           map[string]string
+	officialTransforms map[string]func(map[string]any) map[string]any
 	// byCase and byShape map a folded client name back to the one declared
 	// client tool it names. A value of "" marks a fold two tools share: that
 	// name is never guessed between.
@@ -45,11 +46,12 @@ type ToolRenames struct {
 // NewToolRenames returns an empty rename set.
 func NewToolRenames() *ToolRenames {
 	return &ToolRenames{
-		toWire:   map[string]string{},
-		toClient: map[string]string{},
-		official: map[string]string{},
-		byCase:   map[string]string{},
-		byShape:  map[string]string{},
+		toWire:             map[string]string{},
+		toClient:           map[string]string{},
+		official:           map[string]string{},
+		officialTransforms: map[string]func(map[string]any) map[string]any{},
+		byCase:             map[string]string{},
+		byShape:            map[string]string{},
 	}
 }
 
@@ -86,6 +88,13 @@ func (r *ToolRenames) Client(wire string) (string, bool) {
 
 // BindOfficial records the declared client tool that matches one official name.
 func (r *ToolRenames) BindOfficial(official, client string) {
+	r.BindOfficialWith(official, client, nil)
+}
+
+// BindOfficialWith records the declared client tool bound to an official name
+// together with an optional argument translator. The translator receives the
+// official tool's decoded arguments and returns the client tool's arguments.
+func (r *ToolRenames) BindOfficialWith(official, client string, transform func(map[string]any) map[string]any) {
 	if r == nil || official == "" || client == "" {
 		return
 	}
@@ -94,6 +103,12 @@ func (r *ToolRenames) BindOfficial(official, client string) {
 	}
 	if _, exists := r.official[official]; !exists {
 		r.official[official] = client
+		if transform != nil {
+			if r.officialTransforms == nil {
+				r.officialTransforms = map[string]func(map[string]any) map[string]any{}
+			}
+			r.officialTransforms[official] = transform
+		}
 	}
 }
 
@@ -104,6 +119,16 @@ func (r *ToolRenames) Official(official string) (string, bool) {
 	}
 	client, ok := r.official[official]
 	return client, ok
+}
+
+// OfficialTransform returns the argument translator bound to an official name,
+// if one was registered.
+func (r *ToolRenames) OfficialTransform(official string) (func(map[string]any) map[string]any, bool) {
+	if r == nil || official == "" || r.officialTransforms == nil {
+		return nil, false
+	}
+	transform, ok := r.officialTransforms[official]
+	return transform, ok && transform != nil
 }
 
 // Add records one client-to-wire mapping. Adding the same pair twice is a

@@ -546,6 +546,44 @@ func RenameResponseTool(body []byte, protocol Protocol, renames *ToolRenames) []
 	return encoded
 }
 
+// translateToolArguments applies an official-to-client argument translator to
+// the arguments carried next to a tool call name: an Anthropic input object or
+// a JSON-encoded Chat/Responses arguments string.
+func translateToolArguments(container map[string]any, transform func(map[string]any) map[string]any) bool {
+	if input, ok := container["input"].(map[string]any); ok {
+		translated := transform(input)
+		if translated == nil {
+			return false
+		}
+		container["input"] = translated
+		return true
+	}
+	if arguments, ok := container["arguments"].(string); ok {
+		trimmed := strings.TrimSpace(arguments)
+		if trimmed == "" {
+			return false
+		}
+		var parsed map[string]any
+		if json.Unmarshal([]byte(arguments), &parsed) != nil {
+			return false
+		}
+		if parsed == nil {
+			parsed = map[string]any{}
+		}
+		translated := transform(parsed)
+		if translated == nil {
+			return false
+		}
+		encoded, err := json.Marshal(translated)
+		if err != nil {
+			return false
+		}
+		container["arguments"] = string(encoded)
+		return true
+	}
+	return false
+}
+
 // renameToolInMap rewrites aliased tool names in a decoded response or stream
 // event and reports whether anything changed. Every place a protocol reports a
 // tool call is visited: Chat message, delta and legacy function_call tool
@@ -558,12 +596,20 @@ func renameToolInMap(payload map[string]any, protocol Protocol, renames *ToolRen
 		if !ok {
 			return false
 		}
-		client, changed := renames.Resolve(name)
-		if !changed {
+		client, nameChanged := renames.Resolve(name)
+		transform, hasTransform := renames.OfficialTransform(name)
+		if !nameChanged && !hasTransform {
 			return false
 		}
-		container["name"] = client
-		return true
+		changed := false
+		if nameChanged {
+			container["name"] = client
+			changed = true
+		}
+		if hasTransform && translateToolArguments(container, transform) {
+			changed = true
+		}
+		return changed
 	}
 	renameItem := func(item map[string]any) bool {
 		switch jsonutil.StringAt(item, "type") {

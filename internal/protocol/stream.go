@@ -332,11 +332,25 @@ func (reader *renameStreamReader) rewriteLine(line string) []byte {
 		}
 		return []byte(line)
 	}
-	rewritten := reader.renamer.rewriteFrame(raw)
-	if string(rewritten) == raw {
+	frames, changed := reader.renamer.rewriteFrames(raw)
+	if !changed || len(frames) == 0 {
 		return []byte(line)
 	}
-	return []byte("data: " + string(rewritten) + terminator)
+	separator := terminator
+	if separator == "" {
+		separator = "\n"
+	}
+	var builder strings.Builder
+	for index, frame := range frames {
+		if index > 0 {
+			builder.WriteString(separator)
+			builder.WriteString(separator)
+		}
+		builder.WriteString("data: ")
+		builder.Write(frame)
+	}
+	builder.WriteString(terminator)
+	return []byte(builder.String())
 }
 
 // streamToolRenameState tracks how one tool call's name was resolved while a
@@ -344,12 +358,15 @@ func (reader *renameStreamReader) rewriteLine(line string) []byte {
 // fragments, so a value that is still a prefix of a known wire name is held
 // back until it either completes the match or diverges.
 type streamToolRenameState struct {
-	decided          bool
-	renamed          bool
-	pending          string
-	pendingArguments strings.Builder
-	callIndex        any
-	choiceIndex      any
+	decided           bool
+	renamed           bool
+	pending           string
+	pendingArguments  strings.Builder
+	translate         func(map[string]any) map[string]any
+	translateArgs     strings.Builder
+	translatedEmitted bool
+	callIndex         any
+	choiceIndex       any
 }
 
 // streamToolRenamer rewrites the tool names of one protocol's SSE frames,
@@ -362,35 +379,57 @@ type streamToolRenamer struct {
 	order    []string
 }
 
-// rewriteFrame rewrites one SSE data payload, which is raw JSON text. Frames
-// that cannot carry a tool name are returned untouched, so only a payload that
-// mentions a client alias (Anthropic and Responses) or "tool_calls" (Chat) is
-// decoded.
-func (renamer *streamToolRenamer) rewriteFrame(raw string) []byte {
+// rewriteFrames rewrites one SSE data payload, which is raw JSON text. It can
+// return more than one frame: a Chat finish frame may be preceded by a synthetic
+// delta carrying arguments translated for an official tool mapped to a client
+// tool. Frames that cannot carry a tool name or arguments are returned
+// untouched.
+func (renamer *streamToolRenamer) rewriteFrames(raw string) ([][]byte, bool) {
 	if renamer.protocol != Chat {
 		// Anthropic and Responses streams always carry a complete tool name in
 		// a single event, so the stateless object rewrite is exact.
 		if !mayCarryToolName([]byte(raw)) {
-			return []byte(raw)
+			return nil, false
 		}
-		return RenameResponseTool([]byte(raw), renamer.protocol, renamer.renames)
+		rewritten := RenameResponseTool([]byte(raw), renamer.protocol, renamer.renames)
+		if bytes.Equal(rewritten, []byte(raw)) {
+			return nil, false
+		}
+		return [][]byte{rewritten}, true
 	}
 	if !strings.Contains(raw, `"tool_calls"`) && !strings.Contains(raw, `"finish_reason"`) {
-		return []byte(raw)
+		return nil, false
 	}
-	return renamer.rewriteChatFrame(raw)
+	return renamer.rewriteChatFrames(raw)
 }
 
-// rewriteChatFrame rewrites the tool names of one Chat chunk. Tool calls are
+// rewriteChatFrames rewrites the tool calls of one Chat chunk. Tool calls are
 // keyed by index, then id, then array position, and each name fragment is fed
 // through applyNameFragment so a name split across chunks is restored as a
-// whole. It returns the frame unchanged when nothing was rewritten.
-func (renamer *streamToolRenamer) rewriteChatFrame(raw string) []byte {
+// whole. Arguments of official calls translated to a client tool are buffered
+// and emitted translated once the call completes.
+func (renamer *streamToolRenamer) rewriteChatFrames(raw string) ([][]byte, bool) {
 	var payload map[string]any
 	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
-		return []byte(raw)
+		return nil, false
 	}
 	changed := false
+	type syntheticChoice struct {
+		index any
+		calls []any
+	}
+	var syntheticOrder []*syntheticChoice
+	bySynthetic := map[string]*syntheticChoice{}
+	addSynthetic := func(choiceIndex any, call any) {
+		indexKey := fmt.Sprint(choiceIndex)
+		group := bySynthetic[indexKey]
+		if group == nil {
+			group = &syntheticChoice{index: choiceIndex}
+			bySynthetic[indexKey] = group
+			syntheticOrder = append(syntheticOrder, group)
+		}
+		group.calls = append(group.calls, call)
+	}
 	for choicePosition, rawChoice := range jsonutil.SliceAt(payload, "choices") {
 		choice, _ := rawChoice.(map[string]any)
 		choiceIndex := choice["index"]
@@ -400,6 +439,7 @@ func (renamer *streamToolRenamer) rewriteChatFrame(raw string) []byte {
 		finishReason, hasFinishReason := choice["finish_reason"].(string)
 		finished := hasFinishReason && finishReason != ""
 		seen := map[string]bool{}
+		seenFunctions := map[string]map[string]any{}
 		for _, container := range []string{"delta", "message"} {
 			message, _ := choice[container].(map[string]any)
 			if message == nil {
@@ -418,28 +458,37 @@ func (renamer *streamToolRenamer) rewriteChatFrame(raw string) []byte {
 				state.callIndex = jsonutil.FirstAny(call["index"], callIndex)
 				state.choiceIndex = choiceIndex
 				seen[key] = true
+				seenFunctions[key] = function
 				if name, ok := function["name"].(string); ok && name != "" {
 					if renamer.applyNameFragment(state, function, name) {
 						changed = true
 					}
 				}
-				if arguments, exists := function["arguments"]; exists && !state.decided {
-					if renamer.renames.HasLongerPrefix(state.pending) {
-						if fragment, ok := arguments.(string); ok {
-							state.pendingArguments.WriteString(fragment)
-							delete(function, "arguments")
-							changed = true
+				if _, exists := function["arguments"]; exists {
+					if !state.decided {
+						if renamer.renames.HasLongerPrefix(state.pending) {
+							if fragment, ok := function["arguments"].(string); ok {
+								state.pendingArguments.WriteString(fragment)
+								delete(function, "arguments")
+								changed = true
+							}
+						} else if state.pending != "" {
+							if renamer.settlePendingName(state, function) {
+								changed = true
+							}
 						}
-					} else {
-						if state.pending != "" {
-							function["name"] = state.pending
-							changed = true
-						}
-						state.decided = true
 					}
-				}
-				if state.decided && renamer.releasePendingArguments(state, function) {
-					changed = true
+					if state.decided {
+						if state.translate != nil {
+							if fragment, ok := function["arguments"].(string); ok {
+								state.translateArgs.WriteString(fragment)
+								delete(function, "arguments")
+								changed = true
+							}
+						} else if renamer.releasePendingArguments(state, function) {
+							changed = true
+						}
+					}
 				}
 				if finished && !state.decided && (state.pending != "" || state.pendingArguments.Len() > 0) {
 					if renamer.finishState(state, function) {
@@ -449,6 +498,26 @@ func (renamer *streamToolRenamer) rewriteChatFrame(raw string) []byte {
 			}
 		}
 		if finished {
+			for _, key := range renamer.order {
+				state := renamer.tools[key]
+				if state == nil || state.translate == nil || state.translatedEmitted || fmt.Sprint(state.choiceIndex) != fmt.Sprint(choiceIndex) {
+					continue
+				}
+				translated, ok := renamer.takeTranslatedArguments(state)
+				if !ok {
+					continue
+				}
+				if function := seenFunctions[key]; function != nil {
+					function["arguments"] = translated
+					changed = true
+				} else {
+					addSynthetic(choiceIndex, map[string]any{
+						"index":    state.callIndex,
+						"function": map[string]any{"arguments": translated},
+					})
+					changed = true
+				}
+			}
 			if calls := renamer.pendingCalls(choiceIndex, seen); len(calls) > 0 {
 				delta, _ := choice["delta"].(map[string]any)
 				if delta == nil {
@@ -462,13 +531,29 @@ func (renamer *streamToolRenamer) rewriteChatFrame(raw string) []byte {
 		}
 	}
 	if !changed {
-		return []byte(raw)
+		return nil, false
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
-		return []byte(raw)
+		return nil, false
 	}
-	return encoded
+	frames := make([][]byte, 0, 1+len(syntheticOrder))
+	for _, group := range syntheticOrder {
+		synthetic := map[string]any{
+			"choices": []any{map[string]any{
+				"index":         group.index,
+				"delta":         map[string]any{"tool_calls": group.calls},
+				"finish_reason": nil,
+			}},
+		}
+		encodedSynthetic, err := json.Marshal(synthetic)
+		if err != nil {
+			continue
+		}
+		frames = append(frames, encodedSynthetic)
+	}
+	frames = append(frames, encoded)
+	return frames, true
 }
 
 // releasePendingArguments prepends the argument fragments held back while the
@@ -490,18 +575,89 @@ func (renamer *streamToolRenamer) releasePendingArguments(state *streamToolRenam
 	return true
 }
 
+// resolveName settles a completed wire tool name: it maps the name to the
+// client tool, clears the pending buffer, and records any official-to-client
+// argument translator. It returns the name to emit and whether it changed.
+func (renamer *streamToolRenamer) resolveName(state *streamToolRenameState, wireName string) (string, bool) {
+	client, renamed := renamer.renames.Resolve(wireName)
+	if transform, ok := renamer.renames.OfficialTransform(wireName); ok {
+		state.translate = transform
+		if state.pendingArguments.Len() > 0 {
+			state.translateArgs.WriteString(state.pendingArguments.String())
+			state.pendingArguments.Reset()
+		}
+	}
+	state.decided = true
+	state.renamed = renamed
+	state.pending = ""
+	return client, renamed
+}
+
+// settlePendingName resolves the name accumulated for a call and writes it
+// into the function object.
+func (renamer *streamToolRenamer) settlePendingName(state *streamToolRenameState, function map[string]any) bool {
+	name := state.pending
+	if name == "" {
+		state.decided = true
+		return false
+	}
+	client, _ := renamer.resolveName(state, name)
+	function["name"] = client
+	return true
+}
+
+// takeTranslatedArguments decodes, translates, and re-encodes the arguments
+// buffered for one official tool call. It returns raw arguments unchanged when
+// they are not a decodable JSON object so the provider still receives a call
+// its client can repair.
+func (renamer *streamToolRenamer) takeTranslatedArguments(state *streamToolRenameState) (string, bool) {
+	if state.translate == nil || state.translatedEmitted {
+		return "", false
+	}
+	state.translatedEmitted = true
+	raw := strings.TrimSpace(state.translateArgs.String())
+	arguments := map[string]any{}
+	if raw != "" {
+		if err := json.Unmarshal([]byte(raw), &arguments); err != nil {
+			return state.translateArgs.String(), true
+		}
+	}
+	if arguments == nil {
+		arguments = map[string]any{}
+	}
+	translated := state.translate(arguments)
+	if translated == nil {
+		translated = arguments
+	}
+	encoded, err := json.Marshal(translated)
+	if err != nil {
+		return state.translateArgs.String(), true
+	}
+	return string(encoded), true
+}
+
 // finishState settles a call the choice finished while its name was still
-// ambiguous: the held-back name and arguments are emitted verbatim.
+// ambiguous: the held-back name and arguments are emitted verbatim unless an
+// official argument translator applies.
 func (renamer *streamToolRenamer) finishState(state *streamToolRenameState, function map[string]any) bool {
 	changed := false
 	if state.pending != "" {
-		function["name"] = state.pending
-		changed = true
+		if renamer.settlePendingName(state, function) {
+			changed = true
+		}
+	}
+	state.decided = true
+	if state.translate != nil {
+		if fragment, ok := function["arguments"].(string); ok {
+			state.translateArgs.WriteString(fragment)
+			delete(function, "arguments")
+			changed = true
+		}
+		return changed
 	}
 	if renamer.releasePendingArguments(state, function) {
 		changed = true
 	}
-	state.decided, state.renamed = true, false
 	return changed
 }
 
@@ -537,6 +693,7 @@ func (renamer *streamToolRenamer) pendingCall(state *streamToolRenameState) any 
 	}
 	call := map[string]any{"index": state.callIndex, "function": function}
 	state.decided, state.renamed = true, false
+	state.pending = ""
 	state.pendingArguments.Reset()
 	return call
 }
@@ -553,12 +710,7 @@ func (renamer *streamToolRenamer) finish() []byte {
 	}
 	var groups []*choiceCalls
 	byIndex := map[string]*choiceCalls{}
-	for _, key := range renamer.order {
-		state := renamer.tools[key]
-		if state == nil || state.decided || state.pending == "" && state.pendingArguments.Len() == 0 {
-			continue
-		}
-		index := state.choiceIndex
+	addCall := func(index any, call any) {
 		if index == nil {
 			index = 0
 		}
@@ -569,7 +721,25 @@ func (renamer *streamToolRenamer) finish() []byte {
 			byIndex[indexKey] = group
 			groups = append(groups, group)
 		}
-		group.calls = append(group.calls, renamer.pendingCall(state))
+		group.calls = append(group.calls, call)
+	}
+	for _, key := range renamer.order {
+		state := renamer.tools[key]
+		if state == nil {
+			continue
+		}
+		if state.translate != nil && !state.translatedEmitted {
+			if translated, ok := renamer.takeTranslatedArguments(state); ok {
+				addCall(state.choiceIndex, map[string]any{
+					"index":    state.callIndex,
+					"function": map[string]any{"arguments": translated},
+				})
+			}
+		}
+		if state.decided || state.pending == "" && state.pendingArguments.Len() == 0 {
+			continue
+		}
+		addCall(state.choiceIndex, renamer.pendingCall(state))
 	}
 	if len(groups) == 0 {
 		return nil
@@ -612,6 +782,7 @@ func (renamer *streamToolRenamer) applyNameFragment(state *streamToolRenameState
 	if client, ok := renamer.renames.Client(state.pending); ok {
 		function["name"] = client
 		state.decided, state.renamed = true, true
+		state.pending = ""
 		return true
 	}
 	if renamer.renames.HasLongerPrefix(state.pending) {
@@ -623,9 +794,8 @@ func (renamer *streamToolRenamer) applyNameFragment(state *streamToolRenameState
 	// The name is complete. Resolve folds a spelling that differs from exactly
 	// one declared client tool only in case or separators; a name nothing
 	// declared is written out as the model sent it.
-	client, renamed := renamer.renames.Resolve(state.pending)
+	client, _ := renamer.resolveName(state, state.pending)
 	function["name"] = client
-	state.decided, state.renamed = true, renamed
 	return true
 }
 

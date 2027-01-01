@@ -89,34 +89,37 @@ func officialToolNames(v1 bool) []string {
 }
 
 // OfficialToolCandidates returns client tool names equivalent to an official name.
+// The list covers both Claude Code's names and the names Hermes declares.
 func OfficialToolCandidates(officialName string) []string {
 	switch strings.ToLower(officialName) {
 	case "bash", "shell":
-		return []string{"Bash"}
+		return []string{"Bash", "Terminal"}
 	case "edit":
-		return []string{"Edit"}
+		return []string{"Edit", "Patch"}
 	case "glob":
-		return []string{"Glob"}
+		return []string{"Glob", "SearchFiles"}
 	case "grep":
-		return []string{"Grep"}
+		return []string{"Grep", "SearchFiles"}
 	case "question":
-		return []string{"AskUserQuestion"}
+		return []string{"AskUserQuestion", "Clarify"}
 	case "read":
-		return []string{"Read"}
+		return []string{"Read", "ReadFile"}
 	case "skill":
-		return []string{"Skill"}
+		return []string{"Skill", "SkillView"}
 	case "subagent", "task":
-		return []string{"Agent", "Task", "Subagent"}
+		return []string{"Agent", "Task", "Subagent", "DelegateTask"}
 	case "todowrite":
 		return []string{"TodoWrite"}
 	case "webfetch":
-		return []string{"WebFetch"}
+		return []string{"WebFetch", "WebExtract"}
 	case "websearch":
 		return []string{"WebSearch"}
 	case "write":
-		return []string{"Write"}
+		return []string{"Write", "WriteFile"}
 	case "patch":
 		return []string{"Patch"}
+	case "execute":
+		return []string{"Execute", "ExecuteCode"}
 	default:
 		return nil
 	}
@@ -303,6 +306,7 @@ func renameAndCompleteTools(payload map[string]any, protocol wire.Protocol, v1 b
 		}
 	}
 	declaredNames := make([]string, 0, len(items))
+	declaredProps := map[string]map[string]bool{}
 	for _, item := range items {
 		entry, ok := item.(map[string]any)
 		if !ok {
@@ -310,6 +314,9 @@ func renameAndCompleteTools(payload map[string]any, protocol wire.Protocol, v1 b
 		}
 		if name, ok := renamableToolName(protocol, entry); ok {
 			declaredNames = append(declaredNames, name)
+			if props := toolSchemaProperties(protocol, entry); props != nil {
+				declaredProps[name] = props
+			}
 		}
 	}
 	if protocol == wire.Chat || protocol == wire.Responses {
@@ -319,6 +326,9 @@ func renameAndCompleteTools(payload map[string]any, protocol wire.Protocol, v1 b
 				if ok {
 					if name := jsonutil.StringAt(entry, "name"); name != "" {
 						declaredNames = append(declaredNames, name)
+						if props := legacySchemaProperties(entry); props != nil {
+							declaredProps[name] = props
+						}
 					}
 				}
 			}
@@ -366,7 +376,7 @@ func renameAndCompleteTools(payload map[string]any, protocol wire.Protocol, v1 b
 	shaped = append(shaped, officialToolset(protocol, v1, platform, nativeDeclared)...)
 	payload["tools"] = shaped
 	officialNames := officialToolNames(v1)
-	bindOfficialToolAliases(renames, renamedClientNames, officialNames)
+	bindOfficialToolAliases(renames, renamedClientNames, officialNames, declaredProps, nativeDeclared)
 	declared := make(map[string]string, len(declaredNames))
 	for _, name := range declaredNames {
 		if nativeDeclared[name] {
@@ -380,8 +390,13 @@ func renameAndCompleteTools(payload map[string]any, protocol wire.Protocol, v1 b
 	return renames, true
 }
 
-func bindOfficialToolAliases(renames *wire.ToolRenames, declaredNames, officialNames []string) {
+func bindOfficialToolAliases(renames *wire.ToolRenames, declaredNames, officialNames []string, declaredProps map[string]map[string]bool, nativeDeclared map[string]bool) {
 	for _, official := range officialNames {
+		if nativeDeclared[official] {
+			// The client declared this official name itself with a native schema;
+			// its own calls must stay on that tool rather than being rewritten.
+			continue
+		}
 		candidates := OfficialToolCandidates(official)
 		for _, declared := range declaredNames {
 			if _, exists := renames.Wire(declared); !exists {
@@ -389,7 +404,8 @@ func bindOfficialToolAliases(renames *wire.ToolRenames, declaredNames, officialN
 			}
 			for _, candidate := range candidates {
 				if match, _ := renames.Resolve(candidate); match == declared {
-					renames.BindOfficial(official, declared)
+					transform := buildOfficialToolTransform(official, declared, declaredProps[declared])
+					renames.BindOfficialWith(official, declared, transform)
 					break
 				}
 			}
@@ -398,6 +414,42 @@ func bindOfficialToolAliases(renames *wire.ToolRenames, declaredNames, officialN
 			}
 		}
 	}
+}
+
+// toolSchemaProperties returns the declared property names of one wire tool
+// definition, or nil when the schema carries no inspectable object properties.
+func toolSchemaProperties(protocol wire.Protocol, entry map[string]any) map[string]bool {
+	if protocol != wire.Chat {
+		return nil
+	}
+	function, _ := entry["function"].(map[string]any)
+	if function == nil {
+		return nil
+	}
+	parameters, _ := function["parameters"].(map[string]any)
+	return parameterProperties(parameters)
+}
+
+// legacySchemaProperties reads properties from a legacy top-level functions
+// entry.
+func legacySchemaProperties(entry map[string]any) map[string]bool {
+	parameters, _ := entry["parameters"].(map[string]any)
+	return parameterProperties(parameters)
+}
+
+func parameterProperties(parameters map[string]any) map[string]bool {
+	if parameters == nil {
+		return nil
+	}
+	properties, _ := parameters["properties"].(map[string]any)
+	if len(properties) == 0 {
+		return nil
+	}
+	names := make(map[string]bool, len(properties))
+	for name := range properties {
+		names[name] = true
+	}
+	return names
 }
 
 func officialToolNameSet(v1 bool) map[string]bool {
