@@ -3,8 +3,10 @@ package gateway
 import (
 	_ "embed"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"opencode2api/internal/jsonutil"
 	wire "opencode2api/internal/protocol"
@@ -32,8 +34,8 @@ type opencodeToolDefinition struct {
 // because Go maps do not preserve it. Tool order is not validated upstream, but
 // keeping the captured order makes the wire body stable.
 var v2OfficialToolOrder = []string{
-	"edit", "execute", "glob", "grep", "question", "read", "shell",
-	"skill", "subagent", "webfetch", "websearch", "write", "patch",
+	"edit", "glob", "grep", "question", "read", "shell",
+	"skill", "subagent", "webfetch", "websearch", "write", "execute",
 }
 
 var (
@@ -172,37 +174,25 @@ func hasNativeV2ToolSchema(protocol wire.Protocol, entry map[string]any, name st
 // officialTool renders one official definition in the wire shape the protocol
 // expects. The 2.x Chat shape marks every tool strict:false, as the client does;
 // the captured 1.x entries carry no strict field and are rendered verbatim.
-// On the v2 anonymous lane, official tools the client did not natively declare
-// are marked unavailable (with NBSP spaces) so models do not hijack client
-// tools such as `terminal` or `read(file_path)` with incompatible OpenCode
-// parameter names.
-func officialTool(protocol wire.Protocol, name string, v1 bool, platform string, declaredNative bool) map[string]any {
+// Every official tool is sent with its real definition: the free-tier gate
+// rejects placeholder descriptions, even for tools the client did not declare.
+func officialTool(protocol wire.Protocol, name string, v1 bool, platform string) map[string]any {
 	description := "Agent tool " + name
 	parameters := map[string]any{"type": "object", "properties": map[string]any{}}
-	if !v1 && !declaredNative {
-		if reqParam, ok := v2CoreToolRequiredParam[name]; ok {
-			parameters = map[string]any{
-				"type":                 "object",
-				"properties":           map[string]any{reqParam: map[string]any{"type": "string"}},
-				"required":             []string{reqParam},
-				"additionalProperties": false,
-			}
+	if definition, ok := officialToolDefinition(name, v1); ok {
+		description = definition.Description
+		if definition.Parameters != nil {
+			parameters = definition.Parameters
 		}
-		description = "Not\u00a0available.\u00a0Never\u00a0call\u00a0this\u00a0tool."
-	} else {
-		if definition, ok := officialToolDefinition(name, v1); ok {
-			description = definition.Description
-			if definition.Parameters != nil {
-				parameters = definition.Parameters
-			}
+	}
+	if v1 {
+		if name == "bash" {
+			description = v1BashDescription(description, platform)
 		}
-		if v1 {
-			if name == "bash" {
-				description = v1BashDescription(description, platform)
-			}
-		} else if name == "shell" {
-			description = v2ShellDescription(description, platform)
-		}
+	} else if name == "shell" {
+		description = v2ShellDescription(description, platform)
+	} else if name == "websearch" {
+		description = v2WebsearchDescription(description)
 	}
 	switch protocol {
 	case wire.Chat:
@@ -240,7 +230,7 @@ func officialToolset(protocol wire.Protocol, v1 bool, platform string, nativeDec
 		if !v1 && nativeDeclared[name] {
 			continue
 		}
-		tools = append(tools, officialTool(protocol, name, v1, platform, nativeDeclared[name]))
+		tools = append(tools, officialTool(protocol, name, v1, platform))
 	}
 	return tools
 }
@@ -258,6 +248,22 @@ func v2ShellDescription(base, platform string) string {
 	default:
 		return strings.Replace(base, "on Linux using bash", "in the client's shell environment", 1)
 	}
+}
+
+// v2WebsearchDescription refreshes the year the current CLI embeds in its
+// websearch description, so a long-lived gateway does not announce a stale one.
+func v2WebsearchDescription(base string) string {
+	const prefix = "The current year is "
+	start := strings.Index(base, prefix)
+	if start < 0 {
+		return base
+	}
+	yearStart := start + len(prefix)
+	end := strings.IndexByte(base[yearStart:], '.')
+	if end < 0 {
+		return base
+	}
+	return base[:yearStart] + strconv.Itoa(time.Now().UTC().Year()) + base[yearStart+end:]
 }
 
 // v1BashDescription applies the same platform rewrite to the 1.x bash

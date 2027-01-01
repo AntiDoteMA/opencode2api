@@ -201,11 +201,11 @@ func TestRenameAndCompleteToolsV2AnonymousPreservesClientSchema(t *testing.T) {
 	if counts["shell"] != 1 {
 		t.Fatalf("expected exactly one native shell tool without duplicate stand-in, got %d", counts["shell"])
 	}
-	if officialEditDesc != "Not\u00a0available.\u00a0Never\u00a0call\u00a0this\u00a0tool." {
-		t.Fatalf("expected unavailable stand-in description for edit, got %q", officialEditDesc)
+	if !strings.HasPrefix(officialEditDesc, "Edit the contents of a file by finding and replacing exact text.") {
+		t.Fatalf("expected full official edit definition, got %q", officialEditDesc)
 	}
-	if officialReadDesc != "Not\u00a0available.\u00a0Never\u00a0call\u00a0this\u00a0tool." {
-		t.Fatalf("expected unavailable stand-in description for read, got %q", officialReadDesc)
+	if !strings.HasPrefix(officialReadDesc, "Read the contents of a file or directory.") {
+		t.Fatalf("expected full official read definition, got %q", officialReadDesc)
 	}
 }
 

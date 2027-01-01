@@ -37,7 +37,8 @@ func TestOpencodeSystemPromptGenerations(t *testing.T) {
 	for _, want := range []string{
 		"You are an AI agent running in OpenCode, a coding agent harness.",
 		"# Harness",
-		"- Prefer parallelizing independent tool calls.",
+		"- Run independent tool calls in parallel.",
+		"- Background work is reported as harness input",
 		"- Prefer dedicated tools over shell commands",
 		"<id>opencode</id>",
 		"<id>report</id>",
